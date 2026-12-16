@@ -41,6 +41,7 @@ from pathlib import Path
 from urllib.parse import quote, urlsplit
 from zoneinfo import ZoneInfo
 
+import aiofiles
 import aiohttp
 from aiohttp import web
 from dotenv import load_dotenv
@@ -1268,6 +1269,15 @@ class Bot:
         self.background_tasks.add(task)
         task.add_done_callback(self._task_done)
 
+    async def _cancel_background_tasks(self) -> None:
+        """Agent runs and deliveries spawned in the background must not
+        outlive the loop (or be cut off mid-flight by asyncio.run)."""
+        pending = [t for t in self.background_tasks if not t.done()]
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+
     # ── Lifecycle ─────────────────────────────────────────────────────────────
     async def run(self) -> None:
         self.http = aiohttp.ClientSession()
@@ -1312,13 +1322,7 @@ class Bot:
             for task in (briefing_task, signal_task, restart_task, fatal_task, sync_task):
                 if task:
                     task.cancel()
-            # Agent runs and deliveries spawned in the background must not
-            # outlive the loop (or be cut off mid-flight by asyncio.run).
-            pending = [t for t in self.background_tasks if not t.done()]
-            for task in pending:
-                task.cancel()
-            if pending:
-                await asyncio.gather(*pending, return_exceptions=True)
+            await self._cancel_background_tasks()
             if webhook:
                 await webhook.cleanup()
             await self.http.close()
@@ -1695,9 +1699,11 @@ class Bot:
         size = path.stat().st_size
         room = self.matrix.rooms.get(room_id)
         encrypted = bool(room and room.encrypted)
-        with open(path, "rb") as fh:  # closed right after the upload
+        # A file object, not a callable: nio rewinds it before a retry
+        # (after a 429 or timeout); a callable would hand over a spent handle.
+        async with aiofiles.open(path, "rb") as fh:
             resp, keys = await self.matrix.upload(
-                lambda _429, _timeouts: fh,
+                fh,
                 content_type=mime,
                 filename=path.name,
                 encrypt=encrypted,
