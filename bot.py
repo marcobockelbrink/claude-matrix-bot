@@ -1699,8 +1699,10 @@ class Bot:
         size = path.stat().st_size
         room = self.matrix.rooms.get(room_id)
         encrypted = bool(room and room.encrypted)
-        # A file object, not a callable: nio rewinds it before a retry
-        # (after a 429 or timeout); a callable would hand over a spent handle.
+        # Hand nio the open file, not a callable: nio rewinds a file object
+        # itself before a retry (429/timeout), and `async with` closes it
+        # afterwards. A callable would have to open a new, never-closed
+        # handle per attempt.
         async with aiofiles.open(path, "rb") as fh:
             resp, keys = await self.matrix.upload(
                 fh,
