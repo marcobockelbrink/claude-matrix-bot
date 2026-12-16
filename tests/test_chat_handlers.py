@@ -117,6 +117,15 @@ class SignalEnvelopeTest(unittest.IsolatedAsyncioTestCase):
         await self.handle(self.envelope(**voice))
         self.b.run_agent.assert_not_called()
 
+    async def test_voice_without_attachment_id_gets_a_failure_message(self):
+        b = make_bot(
+            whisper_model="small",
+            signal=bot.SignalConfig(api="http://s", number="+49000", allowed=frozenset({"+491"}), enabled=True),
+        )
+        b.signal_send = mock.AsyncMock()
+        await b.handle_signal_envelope(self.envelope(attachments=[{"contentType": "audio/aac"}]))
+        b.signal_send.assert_awaited_once_with("+491", S["voice_fail"])
+
 
 class MatrixEventTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
@@ -157,9 +166,10 @@ class MatrixEventTest(unittest.IsolatedAsyncioTestCase):
         self.b.pending_confirm["target"] = ("matrix", room_id)
         return fut
 
-    def reaction(self, sender=OWNER, key="👍️"):
+    def reaction(self, sender=OWNER, key="👍️", ts=2_000):
         return SimpleNamespace(
-            type="m.reaction", sender=sender, source={"content": {"m.relates_to": {"key": key}}}
+            type="m.reaction", sender=sender, server_timestamp=ts,
+            source={"content": {"m.relates_to": {"key": key}}},
         )
 
     async def test_confirmation_answer_is_not_a_new_request(self):
@@ -189,6 +199,12 @@ class MatrixEventTest(unittest.IsolatedAsyncioTestCase):
     async def test_reaction_from_a_stranger_is_ignored(self):
         fut = self.pending()
         await self.b.on_unknown(SimpleNamespace(room_id="!r:example"), self.reaction(sender="@stranger:example"))
+        self.assertFalse(fut.done())
+
+    async def test_replayed_reaction_is_ignored(self):
+        self.b.start_ms = 1_000
+        fut = self.pending()
+        await self.b.on_unknown(SimpleNamespace(room_id="!r:example"), self.reaction(ts=500))
         self.assertFalse(fut.done())
 
     async def test_invites_are_accepted_only_from_the_allowlist(self):
@@ -258,6 +274,31 @@ class OnlineNoticeTest(unittest.IsolatedAsyncioTestCase):
 
 
 class OutboxTest(unittest.IsolatedAsyncioTestCase):
+    async def test_upload_retry_after_429_sends_the_whole_file_again(self):
+        from nio import AsyncClient, UploadResponse
+
+        b = make_bot()
+        b.matrix = AsyncClient("https://matrix.example", "@bot:example")
+        b.matrix.access_token = "token"  # counts as logged in
+        b.matrix.room_send = mock.AsyncMock()
+        sent = []
+
+        async def fake_send(_resp, _method, _path, data_provider=None, **_kw):
+            for attempt in (0, 1):  # first try is rate-limited, nio retries
+                body = b""
+                async for chunk in await data_provider(attempt, 0):
+                    body += chunk
+                sent.append(body)
+            return UploadResponse("mxc://example/abc")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "snap.jpg"
+            path.write_bytes(b"picture-bytes")
+            with mock.patch.object(b.matrix, "_send", fake_send):
+                await b.matrix_post_file("!r:example", path)
+        await b.matrix.close()
+        self.assertEqual(sent, [b"picture-bytes", b"picture-bytes"])
+
     async def test_files_are_posted_to_every_target_and_removed(self):
         b = make_bot()
         b.flush_outbox = bot.Bot.flush_outbox.__get__(b)  # the real one, not the mock
@@ -286,6 +327,45 @@ class OutboxTest(unittest.IsolatedAsyncioTestCase):
                 await b.flush_outbox([("matrix", "!r:example"), ("signal", "+491")])
             self.assertEqual(list(outbox.iterdir()), [])
         b.signal_send_file.assert_awaited_once()
+
+
+
+class VoiceTest(unittest.IsolatedAsyncioTestCase):
+    async def test_two_voice_messages_are_transcribed_one_after_the_other(self):
+        b = make_bot(whisper_model="small")
+        b.run_agent = mock.AsyncMock()
+        running, peak = 0, 0
+
+        def transcribe(_path):
+            nonlocal running, peak
+            running += 1
+            peak = max(peak, running)
+            time.sleep(0.05)  # long enough for the second call to overlap
+            running -= 1
+            return "hello"
+
+        b.transcribe_sync = transcribe
+        await asyncio.gather(
+            b.transcribe_and_run(("matrix", "!r:example"), b"a", ".ogg"),
+            b.transcribe_and_run(("signal", "+491"), b"b", ".aac"),
+        )
+        self.assertEqual(peak, 1)
+
+
+class ShutdownTest(unittest.IsolatedAsyncioTestCase):
+    async def test_background_runs_are_cancelled_and_awaited(self):
+        b = make_bot()
+        started = asyncio.Event()
+
+        async def long_run():
+            started.set()
+            await asyncio.sleep(3600)
+
+        b.spawn(long_run())
+        await started.wait()
+        task = next(iter(b.background_tasks))
+        await b._cancel_background_tasks()
+        self.assertTrue(task.cancelled())
 
 
 if __name__ == "__main__":

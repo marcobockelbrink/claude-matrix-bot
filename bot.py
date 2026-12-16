@@ -41,6 +41,7 @@ from pathlib import Path
 from urllib.parse import quote, urlsplit
 from zoneinfo import ZoneInfo
 
+import aiofiles
 import aiohttp
 from aiohttp import web
 from dotenv import load_dotenv
@@ -78,6 +79,19 @@ logging.basicConfig(
     format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
 )
 log = logging.getLogger("ha-matrix-bot")
+
+
+def env_int(name: str, default: int) -> int:
+    """An integer env var with a clean startup error instead of a traceback."""
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        log.error("Invalid %s=%r — expected an integer, check .env", name, raw)
+        sys.exit(1)
+
 
 BOT_VERSION = os.environ.get("BOT_VERSION", "dev")
 
@@ -153,7 +167,7 @@ MIN_WEBHOOK_TOKEN_CHARS = 24
 ONLINE_NOTICE_MIN_GAP_S = 600
 # A wedged agent run holds the serial lock, which would silently swallow every
 # later message — cap it instead.
-AGENT_TIMEOUT_S = int(os.environ.get("AGENT_TIMEOUT_S") or 900)
+AGENT_TIMEOUT_S = env_int("AGENT_TIMEOUT_S", 900)
 # How long an interrupted turn gets to wind down before the session is rebuilt.
 ABORT_DRAIN_TIMEOUT_S = 60
 
@@ -536,9 +550,9 @@ def load_config() -> Config:
         allowed_users=matrix_allowed_users(),
         model=os.environ.get("CLAUDE_MODEL") or None,
         lang=bot_language(),
-        webhook_port=int(os.environ.get("WEBHOOK_PORT") or 0),
+        webhook_port=env_int("WEBHOOK_PORT", 0),
         webhook_token=os.environ.get("WEBHOOK_TOKEN") or "",
-        notify_smart_limit=int(os.environ.get("NOTIFY_SMART_LIMIT") or 6),
+        notify_smart_limit=env_int("NOTIFY_SMART_LIMIT", 6),
         briefing_time=os.environ.get("BRIEFING_TIME") or "",
         restart_time=os.environ.get("RESTART_TIME") or "03:00",
         announce_planned_restart=env_flag(
@@ -1213,6 +1227,9 @@ class Bot:
         # until they finish, or a run could be garbage-collected mid-flight.
         self.background_tasks: set[asyncio.Task] = set()
         self.whisper = None
+        # Two voice messages can be transcribing at once (Matrix + Signal);
+        # without a lock both would load the Whisper model into memory.
+        self._whisper_lock = asyncio.Lock()
 
         # Status bookkeeping (served on /status).
         self.run_history: deque = deque(maxlen=20)
@@ -1251,6 +1268,15 @@ class Bot:
         task = asyncio.create_task(coro)
         self.background_tasks.add(task)
         task.add_done_callback(self._task_done)
+
+    async def _cancel_background_tasks(self) -> None:
+        """Agent runs and deliveries spawned in the background must not
+        outlive the loop (or be cut off mid-flight by asyncio.run)."""
+        pending = [t for t in self.background_tasks if not t.done()]
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
 
     # ── Lifecycle ─────────────────────────────────────────────────────────────
     async def run(self) -> None:
@@ -1296,6 +1322,7 @@ class Bot:
             for task in (briefing_task, signal_task, restart_task, fatal_task, sync_task):
                 if task:
                     task.cancel()
+            await self._cancel_background_tasks()
             if webhook:
                 await webhook.cleanup()
             await self.http.close()
@@ -1672,13 +1699,18 @@ class Bot:
         size = path.stat().st_size
         room = self.matrix.rooms.get(room_id)
         encrypted = bool(room and room.encrypted)
-        resp, keys = await self.matrix.upload(
-            lambda _429, _timeouts: open(path, "rb"),
-            content_type=mime,
-            filename=path.name,
-            encrypt=encrypted,
-            filesize=size,
-        )
+        # Hand nio the open file, not a callable: nio rewinds a file object
+        # itself before a retry (429/timeout), and `async with` closes it
+        # afterwards. A callable would have to open a new, never-closed
+        # handle per attempt.
+        async with aiofiles.open(path, "rb") as fh:
+            resp, keys = await self.matrix.upload(
+                fh,
+                content_type=mime,
+                filename=path.name,
+                encrypt=encrypted,
+                filesize=size,
+            )
         if not isinstance(resp, UploadResponse):
             log.error("Upload of %s failed: %s", loggable(path.name, 100), resp)
             return
@@ -1885,9 +1917,10 @@ class Bot:
             tmp.write(data)
             tmp_path = tmp.name
         try:
-            text = await asyncio.get_running_loop().run_in_executor(
-                None, self.transcribe_sync, tmp_path
-            )
+            async with self._whisper_lock:
+                text = await asyncio.get_running_loop().run_in_executor(
+                    None, self.transcribe_sync, tmp_path
+                )
         except Exception:
             log.exception("Transcription failed")
             await self.deliver(target, self.S["voice_fail"])
@@ -1976,6 +2009,8 @@ class Bot:
         # Reactions (👍/👎) can answer a pending confirmation.
         if event.type != "m.reaction":
             return
+        if event.server_timestamp < self.start_ms:
+            return  # replayed history, same guard as on_message
         if not self.confirmation_pending_in(("matrix", room.room_id)):
             return
         if event.sender not in self.cfg.allowed_users:
@@ -2053,6 +2088,10 @@ class Bot:
 
     async def _signal_voice(self, target: Target, sender: str, voice_att: dict) -> None:
         att_id = voice_att.get("id")
+        if not att_id:
+            log.warning("Signal voice message from %s without an attachment id", loggable(sender, 40))
+            await self.signal_send(target[1], self.S["voice_fail"])
+            return
         log.info("Signal voice message from %s", loggable(sender, 40))
         async with self.http.get(
             f"{self.cfg.signal.api}/v1/attachments/{quote(att_id)}"
