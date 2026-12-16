@@ -50,6 +50,13 @@ class LoadConfigTest(unittest.TestCase):
             self.assertNotIn(secret, text)
         self.assertIn("matrix.example", text)
 
+    def test_invalid_integer_settings_stop_the_start_with_a_message(self):
+        for name, value in (("WEBHOOK_PORT", "abc"), ("NOTIFY_SMART_LIMIT", "1.5")):
+            with self.subTest(name=name):
+                env = {**MINIMAL_ENV, name: value}
+                with mock.patch.dict(os.environ, env, clear=True), self.assertRaises(SystemExit):
+                    bot.load_config()
+
     def test_missing_credentials_or_settings_stop_the_start(self):
         for name in ("CLAUDE_CODE_OAUTH_TOKEN", "HA_TOKEN", "MATRIX_PASSWORD", "MATRIX_ALLOWED_USERS"):
             with self.subTest(missing=name):

@@ -117,6 +117,15 @@ class SignalEnvelopeTest(unittest.IsolatedAsyncioTestCase):
         await self.handle(self.envelope(**voice))
         self.b.run_agent.assert_not_called()
 
+    async def test_voice_without_attachment_id_gets_a_failure_message(self):
+        b = make_bot(
+            whisper_model="small",
+            signal=bot.SignalConfig(api="http://s", number="+49000", allowed=frozenset({"+491"}), enabled=True),
+        )
+        b.signal_send = mock.AsyncMock()
+        await b.handle_signal_envelope(self.envelope(attachments=[{"contentType": "audio/aac"}]))
+        b.signal_send.assert_awaited_once_with("+491", S["voice_fail"])
+
 
 class MatrixEventTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
@@ -157,9 +166,10 @@ class MatrixEventTest(unittest.IsolatedAsyncioTestCase):
         self.b.pending_confirm["target"] = ("matrix", room_id)
         return fut
 
-    def reaction(self, sender=OWNER, key="👍️"):
+    def reaction(self, sender=OWNER, key="👍️", ts=2_000):
         return SimpleNamespace(
-            type="m.reaction", sender=sender, source={"content": {"m.relates_to": {"key": key}}}
+            type="m.reaction", sender=sender, server_timestamp=ts,
+            source={"content": {"m.relates_to": {"key": key}}},
         )
 
     async def test_confirmation_answer_is_not_a_new_request(self):
@@ -189,6 +199,12 @@ class MatrixEventTest(unittest.IsolatedAsyncioTestCase):
     async def test_reaction_from_a_stranger_is_ignored(self):
         fut = self.pending()
         await self.b.on_unknown(SimpleNamespace(room_id="!r:example"), self.reaction(sender="@stranger:example"))
+        self.assertFalse(fut.done())
+
+    async def test_replayed_reaction_is_ignored(self):
+        self.b.start_ms = 1_000
+        fut = self.pending()
+        await self.b.on_unknown(SimpleNamespace(room_id="!r:example"), self.reaction(ts=500))
         self.assertFalse(fut.done())
 
     async def test_invites_are_accepted_only_from_the_allowlist(self):
