@@ -70,9 +70,9 @@ Phone (Element / any Matrix client)
   https://your-home-assistant/api/...   (e.g. via a Cloudflare Tunnel)
 ```
 
-The bot never needs an inbound port or LAN access — it only makes outbound connections (to
-matrix.org and to your HA's public URL). It talks to Home Assistant through the **REST/WebSocket
-API** over your instance's public URL, so it works from anywhere. (It does *not* use SSH, so
+The bot never needs an inbound port, and LAN access only for an internal HA URL — it only makes outbound connections (to
+matrix.org and to your HA's URL). It talks to Home Assistant through the **REST/WebSocket
+API**; with a public URL it works from anywhere, with an internal one from your own network. (It does *not* use SSH, so
 file-level edits to `custom_components/` are out of scope for now — that's a possible v2.)
 The one optional inbound port is the webhook and status port (`8321`).
 
@@ -106,8 +106,10 @@ Fill in `.env`:
 
 - `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`, uses your Claude subscription) **or**
   `ANTHROPIC_API_KEY` (pay-per-use, from the [Claude Console](https://platform.claude.com/)).
-- `HA_BASE_URL` / `HA_TOKEN` — your HA public URL and a long-lived access token
-  (Home Assistant → your profile → Security → Long-lived access tokens).
+- `HA_BASE_URL` / `HA_TOKEN` — your HA URL and a long-lived access token
+  (Home Assistant → your profile → Security → Long-lived access tokens). If the bot runs in
+  the same network, an internal address (`http://192.168.x.x:8123`) works without exposing HA;
+  the token then travels unencrypted, so use `http://` only inside a network you trust.
 - `MATRIX_HOMESERVER` / `MATRIX_USER` / `MATRIX_PASSWORD` — the **bot's** account.
 - `MATRIX_ALLOWED_USERS` — comma-separated Matrix IDs (e.g. `@you:matrix.org`). These are the
   only senders the bot will ever respond to or accept invites from.
