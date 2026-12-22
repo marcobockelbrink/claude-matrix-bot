@@ -45,7 +45,7 @@ curl -s -X POST "$HA_BASE_URL/api/services/homeassistant/restart" -H "Authorizat
 entries, device/entity registries, Supervisor passthrough, backups, `system_log/list`). There
 is no CLI; write a short Python snippet with the `websockets` package (preinstalled — there
 is no `pip` in this container, so you cannot install packages), connect to
-`${HA_BASE_URL/https/wss}/api/websocket`, send `{"type":"auth","access_token":"<$HA_TOKEN>"}`,
+`${HA_BASE_URL/http/ws}/api/websocket`, send `{"type":"auth","access_token":"<$HA_TOKEN>"}`,
 then send commands with an incrementing `id`. Useful command types:
 `config_entries/get`, `config/device_registry/list`, `config/entity_registry/list`,
 `system_log/list`, `lovelace/config` / `lovelace/config/save`, `supervisor/api` passthrough.
