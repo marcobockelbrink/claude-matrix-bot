@@ -1,5 +1,5 @@
 # @claude in issues and PRs: follow-up questions on a review, explanations or small changes.
-# Runs on the self-hosted runner (Mac). Only users with write access can trigger Claude;
+# Runs on the self-hosted Linux runner (xeon). Only users with write access can trigger Claude;
 # the action checks that itself. Needs: secret CLAUDE_CODE_OAUTH_TOKEN, Claude GitHub App installed.
 name: Claude
 
@@ -20,7 +20,9 @@ jobs:
       (github.event_name == 'pull_request_review_comment' && contains(github.event.comment.body, '@claude')) ||
       (github.event_name == 'pull_request_review' && contains(github.event.review.body, '@claude')) ||
       (github.event_name == 'issues' && (contains(github.event.issue.body, '@claude') || contains(github.event.issue.title, '@claude')))
-    runs-on: [self-hosted, macOS, code-review]
+    # Hardened Linux runner (no Docker, no sudo). Back to the Mac without a commit:
+    # set the repo variable LINUX_RUNNER to ["self-hosted","macOS","code-review"]
+    runs-on: ${{ fromJSON(vars.LINUX_RUNNER || '["self-hosted","xeon"]') }}
     timeout-minutes: 30
     permissions:
       contents: write

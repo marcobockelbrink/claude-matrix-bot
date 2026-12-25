@@ -1,4 +1,4 @@
-# Code review on the self-hosted runner (Mac): SonarQube scan + review by Claude Code.
+# Code review on self-hosted runners: SonarQube scan (Mac) + review by Claude Code (Linux, xeon).
 # Setup: README in ~/Projekte/sonarqube-server on the runner machine.
 # Needs: secrets SONAR_TOKEN and CLAUDE_CODE_OAUTH_TOKEN, the Claude GitHub App installed,
 # a runner labelled "code-review", sonar-project.properties in the repo root.
@@ -56,7 +56,9 @@ jobs:
           SONAR_HOST_URL: http://localhost:9000
 
   claude-review:
-    runs-on: [self-hosted, macOS, code-review]
+    # Hardened Linux runner (no Docker, no sudo). Back to the Mac without a commit:
+    # set the repo variable LINUX_RUNNER to ["self-hosted","macOS","code-review"]
+    runs-on: ${{ fromJSON(vars.LINUX_RUNNER || '["self-hosted","xeon"]') }}
     # No bot actors (Renovate, claude[bot] pushing a fix): claude-code-action refuses them,
     # and a red check would block Renovate's automerge on every update PR.
     if: >
