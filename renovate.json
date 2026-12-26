@@ -3,7 +3,7 @@
   "extends": ["github>marcobockelbrink/renovate-config"],
   "packageRules": [
     {
-      "description": "Action updates can reach the self-hosted Mac runner, so a human merges them",
+      "description": "Action updates can reach the self-hosted runners, so a human merges them",
       "matchManagers": ["github-actions"],
       "automerge": false
     },
