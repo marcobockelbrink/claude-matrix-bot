@@ -1,7 +1,7 @@
-# Code review on the self-hosted runner (Mac): SonarQube scan + review by Claude Code.
-# Setup: README in ~/Projekte/sonarqube-server on the runner machine.
+# Code review on self-hosted runners: SonarQube scan (Linux, xeon) + review by Claude Code (Mac).
+# The Sonar server runs on the Xeon too. Setup: README in ~/Projekte/sonarqube-server on the Mac.
 # Needs: secrets SONAR_TOKEN and CLAUDE_CODE_OAUTH_TOKEN, the Claude GitHub App installed,
-# a runner labelled "code-review", sonar-project.properties in the repo root.
+# runners labelled "xeon" and "code-review", sonar-project.properties in the repo root.
 name: Code-Review
 
 on:
@@ -10,7 +10,7 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
 
-# A new push to the same PR cancels the outdated run (the runner is a single Mac)
+# A new push to the same PR cancels the outdated run (few runners)
 concurrency:
   group: code-review-${{ github.ref }}
   cancel-in-progress: true
@@ -20,8 +20,10 @@ permissions:
 
 jobs:
   sonarqube:
-    runs-on: [self-hosted, macOS, code-review]
-    # No PRs from forks: they would run foreign code on the Mac.
+    # Fixed: SONAR_HOST_URL below only works on the Xeon. Way back to the Mac:
+    # [self-hosted, macOS, code-review] together with http://localhost:9000 (SSH tunnel there).
+    runs-on: [self-hosted, xeon]
+    # No PRs from forks: they would run foreign code on our machines.
     if: >
       github.event_name == 'push' ||
       github.event.pull_request.head.repo.full_name == github.repository
@@ -30,6 +32,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0 # full history for blame / "new code" detection
+          persist-credentials: false
 
       # Coverage for the quality gate's "coverage on new code". Python 3.14 as in
       # the image: onnxruntime (via faster-whisper) has no cp315 wheels yet.
@@ -40,7 +43,6 @@ jobs:
       - name: Unit tests with coverage
         if: github.event_name == 'pull_request' && github.event.pull_request.user.type != 'Bot'
         run: |
-          export PATH="/opt/homebrew/bin:$PATH"
           uv run --frozen -p 3.14 --with coverage \
             coverage run --source=. --omit='tests/*' -m unittest discover -s tests
           uv run --frozen -p 3.14 --with coverage coverage xml -o coverage.xml
@@ -53,7 +55,9 @@ jobs:
             ${{ github.event_name == 'pull_request' && format('-Dsonar.scm.revision={0}', github.event.pull_request.head.sha) || '' }}
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
-          SONAR_HOST_URL: http://localhost:9000
+          # The Xeon as seen from its runner network, and the only port of it the runner firewall opens.
+          # The address changes only if the Docker network "runner-hardened" is created anew.
+          SONAR_HOST_URL: http://172.19.0.1:9000
 
   claude-review:
     runs-on: [self-hosted, macOS, code-review]
